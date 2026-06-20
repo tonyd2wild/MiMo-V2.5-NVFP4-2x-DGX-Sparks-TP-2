@@ -1,0 +1,80 @@
+recipe_version: "1"
+name: MiMo-V2.5-NVFP4-TP2-NCCL32-MTP2-NOEAGER
+description: >
+  MiMo V2.5 NVFP4 on 2x DGX Spark (Bluey+Reddie) over RoCE, vLLM tensor-parallel=2.
+  Tuned winner: non-eager (CUDA graphs ON) + MTP=2 + NCCL_NTHREADS=32.
+  ~32-33 tok/s single-stream, Quality 89.9 on a 69-scenario tool-calling eval, 160K context.
+  Runs on the eugr/spark-vllm-docker PR #251 image (vLLM 0.21.1rc1.dev85, FlashInfer 0.6.13).
+
+model: lukealonso/MiMo-V2.5-NVFP4
+container: vllm-node-mimo-v25-nvfp4
+cluster_only: true
+solo_only: false
+
+# Source mods (bundled in eugr PR #251 + our adds). See README for what each fixes.
+mods:
+  - mods/drop-caches
+  - mods/ray-keep-node-nccl-hca            # per-node NCCL_IB_HCA, don't let Ray clobber the worker's
+  - mods/fix-prometheus-instrumentator-router  # stops /v1/models + chat 500s
+  - mods/fix-mimo-v2-vllm                   # Triton DiffKV + MiMo-V2 config/QKV/MTP-Omni metadata
+  - mods/fix-modelopt-mixed-mxfp8           # route dense layers through MXFP8 (else garbage logits)
+
+defaults:
+  port: 8000
+  host: 0.0.0.0
+  served_model_name: MiMo-V2.5-NVFP4
+  # use the local snapshot path (not the bare repo id) so the Omni audio_tokenizer loads
+  model_path: /root/.cache/huggingface/hub/models--lukealonso--MiMo-V2.5-NVFP4/snapshots/<SNAPSHOT_HASH>
+  tensor_parallel: 2
+  pipeline_parallel: 1
+  gpu_memory_utilization: 0.89   # 0.90 trips the GB10 startup guard
+  max_model_len: 163840          # 160K
+  max_num_batched_tokens: 8192
+  max_num_seqs: 6
+
+env:
+  TORCH_CUDA_ARCH_LIST: "12.1a"
+  PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+  VLLM_NVFP4_GEMM_BACKEND: flashinfer-cutlass
+  VLLM_USE_FLASHINFER_MOE_FP4: "1"
+  VLLM_FLASHINFER_MOE_BACKEND: throughput        # default throughput backend won the bench
+  VLLM_USE_RAY_V2_EXECUTOR_BACKEND: "0"          # each "1" eats ~12 GiB on node 2 then freezes
+  VLLM_USE_RAY_COMPILED_DAG_OVERLAP_COMM: "0"
+  VLLM_ALLOW_LONG_MAX_MODEL_LEN: "1"
+  NCCL_CUMEM_ENABLE: "0"
+  NCCL_NVLS_ENABLE: "0"
+  NCCL_NTHREADS: "32"                            # NCCL wants a multiple of 32
+  NCCL_NSOCKS_PERTHREAD: "2"
+  NCCL_BUFFSIZE: "8388608"
+  # RoCE per-node HCA map (set at launch; switchless 2-node mesh faces asymmetric ports):
+  # NODE_IB_IF_MAP="10.0.0.6=rocep1s0f1,10.0.0.9=rocep1s0f0"
+  # NCCL_IB_ADDR_RANGE=192.168.100.0/24
+  # NCCL_IB_GID_INDEX=3
+
+# NOTE: --enforce-eager is intentionally ABSENT (CUDA graphs ON = the speed win).
+command: |
+  vllm serve {model_path} \
+      --served-model-name {served_model_name} \
+      --trust-remote-code \
+      --tensor-parallel-size {tensor_parallel} \
+      --pipeline-parallel-size {pipeline_parallel} \
+      --distributed-executor-backend ray \
+      --load-format instanttensor \
+      --hf-overrides '{{"architectures":["MiMoV2OmniForCausalLM"]}}' \
+      --limit-mm-per-prompt '{{"image":4,"video":1,"audio":1}}' \
+      --attention-backend triton_attn_diffkv \
+      --kv-cache-dtype fp8_e4m3 \
+      --gpu-memory-utilization {gpu_memory_utilization} \
+      --max-model-len {max_model_len} \
+      --max-num-batched-tokens {max_num_batched_tokens} \
+      --max-num-seqs {max_num_seqs} \
+      --block-size 32 \
+      --enable-prefix-caching \
+      --enable-chunked-prefill \
+      --speculative-config '{{"method":"mtp","num_speculative_tokens":2}}' \
+      --no-async-scheduling \
+      --enable-auto-tool-choice \
+      --tool-call-parser mimo \
+      --reasoning-parser mimo \
+      --host {host} \
+      --port {port}
