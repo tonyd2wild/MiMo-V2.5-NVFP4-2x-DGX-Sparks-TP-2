@@ -1,3 +1,9 @@
+> # ⚠️ SUPERSEDED — use the current 2-Spark recipe
+> This was an earlier 2-Spark build (160K context, 89.9 quality). The current, hardened 2-Spark recipe — **1M context, 97.8 quality** — is here:
+> ## 👉 https://github.com/tonyd2wild/MiMo-V2.5-TP2-1M-NVFP4-KV-2xDGX-Spark
+
+---
+
 # MiMo V2.5 (NVFP4) on 2x DGX Spark, TP=2 — the tuned recipe
 
 Running **Xiaomi MiMo V2.5** (310B MoE / ~15B active, natively omnimodal, 1M-context-class) as a fast, tool-calling daily driver on **two NVIDIA DGX Spark (GB10)** boxes over RoCE, with vLLM tensor-parallel=2.
